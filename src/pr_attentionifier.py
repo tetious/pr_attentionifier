@@ -14,7 +14,10 @@ def run_once(pr: PRSnapshot, notify_channel: str | None = None) -> GraphState:
         pr=pr,
         notify_channel=notify_channel or settings.slack_default_alert_channel,
     )
-    return graph.invoke(state)
+    result = graph.invoke(state)
+    if isinstance(result, GraphState):
+        return result
+    return GraphState.model_validate(result)
 
 
 def main() -> None:
@@ -24,11 +27,11 @@ def main() -> None:
         print(graph.get_graph().draw_mermaid())
         return
 
-    repo_slug = _get_repo_slug_from_args()
     repo_slugs = get_settings().github_repo_slugs
     for slug in repo_slugs:
         for pr in github_list_open_prs(repo_slug=slug):
             result = run_once(pr)
+            # print(result.model_dump_json())
             print(
                 {
                     "pr_id": result.pr.pr_id,

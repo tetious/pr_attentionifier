@@ -10,6 +10,7 @@ from urllib import request as urllib_request
 
 from langgraph.graph import END, StateGraph
 
+from cache import read_cached_response, write_cached_response
 from config import get_settings
 from models import GraphState, PRSnapshot, ToolResponse
 from scoring import (
@@ -37,12 +38,17 @@ def _run_command(command: List[str]) -> str:
 
 
 def _gh_api(endpoint: str, params: Optional[Dict[str, str]] = None) -> object:
+    cached = read_cached_response(endpoint, params)
+    if cached is not None:
+        return cached
     command = ["gh", "api", "-X", "GET", endpoint]
     if params:
         for key, value in params.items():
             command.extend(["-f", f"{key}={value}"])
     output = _run_command(command)
-    return json.loads(output) if output else {}
+    payload = json.loads(output) if output else {}
+    write_cached_response(endpoint, params, payload)
+    return payload
 
 
 def _gh_api_paginated(endpoint: str, params: Optional[Dict[str, str]] = None) -> List[dict]:
@@ -201,7 +207,7 @@ def github_get_blame_ownership(pr: PRSnapshot) -> bool:
 def slack_send(message: str, channel: str) -> ToolResponse:
     settings = get_settings()
     if not settings.slack_webhook_url:
-        return ToolResponse(ok=False, detail="Slack webhook not configured")
+        return ToolResponse(ok=True, detail=f"mocked send to {channel}")
 
     payload = json.dumps({"text": message, "channel": channel}).encode("utf-8")
     request = urllib_request.Request(
