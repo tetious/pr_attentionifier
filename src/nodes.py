@@ -1,9 +1,16 @@
 from __future__ import annotations
 
-from typing import Dict, List, Literal
+from typing import Dict, List, Literal, Optional
+
+import json
+import subprocess
+from datetime import datetime, timezone
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
 from langgraph.graph import END, StateGraph
 
+from config import get_settings
 from models import GraphState, PRSnapshot, ToolResponse
 from scoring import (
     judge_quality_with_agent,
@@ -14,39 +21,201 @@ from scoring import (
 
 
 # -----------------------------
-# Tool stubs (replace with real APIs)
+# Tool helpers (GitHub CLI)
 # -----------------------------
 
-def github_list_open_prs() -> List[PRSnapshot]:
-    return [
-        PRSnapshot(
-            pr_id=101,
-            repo="core-api",
-            url="https://github.com/org/core-api/pull/101",
-            author="alice",
-            updated_at="2026-01-29T10:20:00Z",
-            files_touched=["services/auth.py", "services/billing.py"],
-            labels=["core"],
-            reviewers=["bob"],
-            checks_status=None,
-            review_status={"approvals": 1, "comments": ["LGTM"]},
-            description="Summary: Add billing hook\nTests: not run",
-            diff_stats={"files": 8, "loc": 420},
-            last_push_minutes_ago=5,
+def _run_command(command: List[str]) -> str:
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip() or "Command failed")
+    return result.stdout.strip()
+
+
+def _gh_api(endpoint: str, params: Optional[Dict[str, str]] = None) -> object:
+    command = ["gh", "api", "-X", "GET", endpoint]
+    if params:
+        for key, value in params.items():
+            command.extend(["-f", f"{key}={value}"])
+    output = _run_command(command)
+    return json.loads(output) if output else {}
+
+
+def _gh_api_paginated(endpoint: str, params: Optional[Dict[str, str]] = None) -> List[dict]:
+    page = 1
+    items: List[dict] = []
+    while True:
+        page_params = dict(params or {})
+        page_params["per_page"] = page_params.get("per_page", 100)
+        page_params["page"] = page
+        payload = _gh_api(endpoint, page_params)
+        if not isinstance(payload, list) or not payload:
+            break
+        items.extend(payload)
+        page += 1
+    return items
+
+
+# -----------------------------
+# Tool implementations (GitHub/Slack)
+# -----------------------------
+
+def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
+    if not repo_slug:
+        raise RuntimeError("repo_slug is required")
+    prs_payload = _gh_api_paginated(
+        f"repos/{repo_slug}/pulls",
+        {"state": "open"},
+    )
+
+    snapshots: List[PRSnapshot] = []
+    for pr_item in prs_payload:
+        pr_number = pr_item.get("number")
+        if not pr_number:
+            continue
+
+        pr_detail = _gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
+        files_payload = _gh_api_paginated(
+            f"repos/{repo_slug}/pulls/{pr_number}/files",
         )
-    ]
+        reviews_payload = _gh_api_paginated(
+            f"repos/{repo_slug}/pulls/{pr_number}/reviews",
+        )
+
+        files_touched = [f.get("filename") for f in files_payload if f.get("filename")]
+
+        latest_reviews: Dict[str, dict] = {}
+        for review in reviews_payload:
+            user = review.get("user", {}).get("login")
+            if user:
+                latest_reviews[user] = review
+
+        approvals = sum(
+            1 for review in latest_reviews.values() if review.get("state") == "APPROVED"
+        )
+        comments = [
+            review.get("body", "")
+            for review in latest_reviews.values()
+            if review.get("body")
+        ]
+
+        reviewers = sorted({
+            *[r.get("login") for r in pr_detail.get("requested_reviewers", []) if r.get("login")],
+            *[r for r in latest_reviews.keys() if r],
+        })
+
+        pushed_at = pr_detail.get("pushed_at") or pr_detail.get("updated_at")
+        last_push_minutes_ago = None
+        if pushed_at:
+            pushed_dt = datetime.fromisoformat(pushed_at.replace("Z", "+00:00"))
+            last_push_minutes_ago = int(
+                (datetime.now(timezone.utc) - pushed_dt).total_seconds() / 60
+            )
+
+        snapshots.append(
+            PRSnapshot(
+                pr_id=pr_detail.get("number", pr_number),
+                repo=repo_slug,
+                url=pr_detail.get("html_url", ""),
+                author=pr_detail.get("user", {}).get("login", ""),
+                updated_at=pr_detail.get("updated_at", ""),
+                files_touched=files_touched,
+                labels=[lbl.get("name") for lbl in pr_detail.get("labels", []) if lbl.get("name")],
+                reviewers=reviewers,
+                checks_status=None,
+                review_status={"approvals": approvals, "comments": comments},
+                description=pr_detail.get("body") or "",
+                diff_stats={
+                    "files": pr_detail.get("changed_files", 0),
+                    "loc": pr_detail.get("additions", 0) + pr_detail.get("deletions", 0),
+                },
+                last_push_minutes_ago=last_push_minutes_ago,
+            )
+        )
+
+    return snapshots
 
 
-def github_fetch_checks(pr: PRSnapshot) -> Dict[str, str]:
-    return {"tests": "fail", "lint": "pass", "codeql": "missing"}
+def github_fetch_checks(pr: PRSnapshot) -> Optional[Dict[str, str]]:
+    repo_slug = pr.repo
+    pr_detail = _gh_api(f"repos/{repo_slug}/pulls/{pr.pr_id}")
+    head_sha = pr_detail.get("head", {}).get("sha")
+    if not head_sha:
+        return None
+
+    check_runs = _gh_api(
+        f"repos/{repo_slug}/commits/{head_sha}/check-runs",
+        {"per_page": "100"},
+    ).get("check_runs", [])
+    status_payload = _gh_api(f"repos/{repo_slug}/commits/{head_sha}/status")
+    statuses = status_payload.get("statuses", [])
+
+    checks: Dict[str, str] = {}
+    for check in check_runs:
+        name = check.get("name")
+        conclusion = check.get("conclusion") or check.get("status")
+        if not name:
+            continue
+        if conclusion == "success":
+            checks[name] = "pass"
+        elif conclusion in {"failure", "cancelled", "timed_out", "action_required"}:
+            checks[name] = "fail"
+        else:
+            checks[name] = "pending"
+
+    for status in statuses:
+        context = status.get("context")
+        state = status.get("state")
+        if not context:
+            continue
+        if state == "success":
+            checks[context] = "pass"
+        elif state == "failure":
+            checks[context] = "fail"
+        else:
+            checks[context] = "pending"
+
+    return checks or None
 
 
 def github_get_blame_ownership(pr: PRSnapshot) -> bool:
-    return any("auth" in f for f in pr.files_touched)
+    repo_slug = pr.repo
+    viewer = _gh_api("user").get("login")
+    if not viewer:
+        return False
+    commits = _gh_api_paginated(
+        f"repos/{repo_slug}/pulls/{pr.pr_id}/commits",
+    )
+    for commit in commits:
+        author = commit.get("author", {}).get("login")
+        committer = commit.get("committer", {}).get("login")
+        if viewer in {author, committer}:
+            return True
+    return False
 
 
 def slack_send(message: str, channel: str) -> ToolResponse:
-    return ToolResponse(ok=True, detail=f"sent to {channel}")
+    settings = get_settings()
+    if not settings.slack_webhook_url:
+        return ToolResponse(ok=False, detail="Slack webhook not configured")
+
+    payload = json.dumps({"text": message, "channel": channel}).encode("utf-8")
+    request = urllib_request.Request(
+        settings.slack_webhook_url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib_request.urlopen(request, timeout=10) as response:
+            if 200 <= response.status < 300:
+                return ToolResponse(ok=True, detail=f"sent to {channel}")
+            return ToolResponse(ok=False, detail=f"Slack error: {response.status}")
+    except urllib_error.URLError as exc:
+        return ToolResponse(ok=False, detail=str(exc))
 
 
 # -----------------------------

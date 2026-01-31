@@ -24,17 +24,20 @@ def main() -> None:
         print(graph.get_graph().draw_mermaid())
         return
 
-    for pr in github_list_open_prs():
-        result = run_once(pr)
-        print(
-            {
-                "pr_id": result.pr.pr_id,
-                "reasons": result.attention_reason,
-                "review_quality": result.review_quality_score,
-                "description_quality": result.description_score,
-                "last_error": result.last_error,
-            }
-        )
+    repo_slug = _get_repo_slug_from_args()
+    repo_slugs = get_settings().github_repo_slugs
+    for slug in repo_slugs:
+        for pr in github_list_open_prs(repo_slug=slug):
+            result = run_once(pr)
+            print(
+                {
+                    "pr_id": result.pr.pr_id,
+                    "reasons": result.attention_reason,
+                    "review_quality": result.review_quality_score,
+                    "description_quality": result.description_score,
+                    "last_error": result.last_error,
+                }
+            )
 
 
 if __name__ == "__main__":
