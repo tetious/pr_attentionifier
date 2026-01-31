@@ -12,6 +12,8 @@ class PRSnapshot(BaseModel):
     url: str
     author: str
     updated_at: str
+    state: str = ""
+    merged_at: Optional[str] = None
     files_touched: List[str]
     labels: List[str] = Field(default_factory=list)
     reviewers: List[str] = Field(default_factory=list)
@@ -32,6 +34,22 @@ class GraphState(BaseModel):
     attention_reason: List[str] = Field(default_factory=list)
     notify_channel: Optional[str] = None
     retries: int = 0
+    last_error: Optional[str] = None
+
+
+class OpenRunState(BaseModel):
+    repo_slugs: List[str] = Field(default_factory=list)
+    notify_channel: Optional[str] = None
+    results: List[GraphState] = Field(default_factory=list)
+    last_error: Optional[str] = None
+
+
+class MergedRunState(BaseModel):
+    repo_slugs: List[str] = Field(default_factory=list)
+    notify_channel: Optional[str] = None
+    since_days: int = 14
+    reported_pr_ids: List[int] = Field(default_factory=list)
+    results: List[GraphState] = Field(default_factory=list)
     last_error: Optional[str] = None
 
 

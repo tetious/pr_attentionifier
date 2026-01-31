@@ -1,73 +1,23 @@
 from __future__ import annotations
 
 from typing import Dict, List, Literal, Optional
-
-import json
-import subprocess
-from datetime import datetime, timezone
-from urllib import error as urllib_error
-from urllib import request as urllib_request
-
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
 from langgraph.graph import END, StateGraph
 
-from cache import read_cached_response, write_cached_response
-from config import get_settings
-from models import GraphState, PRSnapshot, ToolResponse
+from cache import add_reported_pr_ids, read_reported_pr_ids
+from models import GraphState, MergedRunState, OpenRunState, PRSnapshot
 from scoring import (
     judge_quality_with_agent,
     score_description,
     score_review_quality,
     score_significance,
 )
+from tools import gh_api, gh_api_paginated, slack_send
 
 
 # -----------------------------
-# Tool helpers (GitHub CLI)
-# -----------------------------
-
-def _run_command(command: List[str]) -> str:
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or "Command failed")
-    return result.stdout.strip()
-
-
-def _gh_api(endpoint: str, params: Optional[Dict[str, str]] = None) -> object:
-    cached = read_cached_response(endpoint, params)
-    if cached is not None:
-        return cached
-    command = ["gh", "api", "-X", "GET", endpoint]
-    if params:
-        for key, value in params.items():
-            command.extend(["-f", f"{key}={value}"])
-    output = _run_command(command)
-    payload = json.loads(output) if output else {}
-    write_cached_response(endpoint, params, payload)
-    return payload
-
-
-def _gh_api_paginated(endpoint: str, params: Optional[Dict[str, str]] = None) -> List[dict]:
-    page = 1
-    items: List[dict] = []
-    while True:
-        page_params = dict(params or {})
-        page_params["per_page"] = page_params.get("per_page", 100)
-        page_params["page"] = page
-        payload = _gh_api(endpoint, page_params)
-        if not isinstance(payload, list) or not payload:
-            break
-        items.extend(payload)
-        page += 1
-    return items
-
-
-# -----------------------------
-# Tool implementations (GitHub/Slack)
+# Tool implementations (GitHub)
 # -----------------------------
 
 def _build_pr_snapshot(
@@ -112,6 +62,8 @@ def _build_pr_snapshot(
         url=pr_detail.get("html_url", ""),
         author=pr_detail.get("user", {}).get("login", ""),
         updated_at=pr_detail.get("updated_at", ""),
+        state=pr_detail.get("state", ""),
+        merged_at=pr_detail.get("merged_at"),
         files_touched=files_touched,
         labels=[lbl.get("name") for lbl in pr_detail.get("labels", []) if lbl.get("name")],
         reviewers=reviewers,
@@ -129,11 +81,11 @@ def _build_pr_snapshot(
 def github_get_pr(repo_slug: Optional[str] = None, pr_number: Optional[int] = None) -> PRSnapshot:
     if not repo_slug or not pr_number:
         raise RuntimeError("repo_slug and pr_number are required")
-    pr_detail = _gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
-    files_payload = _gh_api_paginated(
+    pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
+    files_payload = gh_api_paginated(
         f"repos/{repo_slug}/pulls/{pr_number}/files",
     )
-    reviews_payload = _gh_api_paginated(
+    reviews_payload = gh_api_paginated(
         f"repos/{repo_slug}/pulls/{pr_number}/reviews",
     )
     return _build_pr_snapshot(repo_slug, pr_detail, files_payload, reviews_payload)
@@ -142,7 +94,7 @@ def github_get_pr(repo_slug: Optional[str] = None, pr_number: Optional[int] = No
 def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
     if not repo_slug:
         raise RuntimeError("repo_slug is required")
-    prs_payload = _gh_api_paginated(
+    prs_payload = gh_api_paginated(
         f"repos/{repo_slug}/pulls",
         {"state": "open"},
     )
@@ -153,11 +105,56 @@ def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
         if not pr_number:
             continue
 
-        pr_detail = _gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
-        files_payload = _gh_api_paginated(
+        pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
+        files_payload = gh_api_paginated(
             f"repos/{repo_slug}/pulls/{pr_number}/files",
         )
-        reviews_payload = _gh_api_paginated(
+        reviews_payload = gh_api_paginated(
+            f"repos/{repo_slug}/pulls/{pr_number}/reviews",
+        )
+
+        snapshots.append(
+            _build_pr_snapshot(repo_slug, pr_detail, files_payload, reviews_payload)
+        )
+
+    return snapshots
+
+
+def github_list_merged_prs(
+    repo_slug: Optional[str] = None,
+    since_days: int = 14,
+) -> List[PRSnapshot]:
+    if not repo_slug:
+        raise RuntimeError("repo_slug is required")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=since_days)
+    cutoff_str = cutoff.strftime("%Y-%m-%d")
+    query = f"repo:{repo_slug} is:pr is:merged merged:>={cutoff_str}"
+
+    items: List[dict] = []
+    page = 1
+    while True:
+        payload = gh_api(
+            "search/issues",
+            {"q": query, "per_page": "100", "page": str(page)},
+            use_cache=False,
+        )
+        page_items = payload.get("items", []) if isinstance(payload, dict) else []
+        if not page_items:
+            break
+        items.extend(page_items)
+        page += 1
+
+    snapshots: List[PRSnapshot] = []
+    for pr_item in items:
+        pr_number = pr_item.get("number")
+        if not pr_number:
+            continue
+
+        pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
+        files_payload = gh_api_paginated(
+            f"repos/{repo_slug}/pulls/{pr_number}/files",
+        )
+        reviews_payload = gh_api_paginated(
             f"repos/{repo_slug}/pulls/{pr_number}/reviews",
         )
 
@@ -170,16 +167,16 @@ def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
 
 def github_fetch_checks(pr: PRSnapshot) -> Optional[Dict[str, str]]:
     repo_slug = pr.repo
-    pr_detail = _gh_api(f"repos/{repo_slug}/pulls/{pr.pr_id}")
+    pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr.pr_id}")
     head_sha = pr_detail.get("head", {}).get("sha")
     if not head_sha:
         return None
 
-    check_runs = _gh_api(
+    check_runs = gh_api(
         f"repos/{repo_slug}/commits/{head_sha}/check-runs",
         {"per_page": "100"},
     ).get("check_runs", [])
-    status_payload = _gh_api(f"repos/{repo_slug}/commits/{head_sha}/status")
+    status_payload = gh_api(f"repos/{repo_slug}/commits/{head_sha}/status")
     statuses = status_payload.get("statuses", [])
 
     checks: Dict[str, str] = {}
@@ -212,10 +209,10 @@ def github_fetch_checks(pr: PRSnapshot) -> Optional[Dict[str, str]]:
 
 def github_get_blame_ownership(pr: PRSnapshot) -> bool:
     repo_slug = pr.repo
-    viewer = _gh_api("user").get("login")
+    viewer = gh_api("user").get("login")
     if not viewer:
         return False
-    commits = _gh_api_paginated(
+    commits = gh_api_paginated(
         f"repos/{repo_slug}/pulls/{pr.pr_id}/commits",
     )
     for commit in commits:
@@ -226,31 +223,11 @@ def github_get_blame_ownership(pr: PRSnapshot) -> bool:
     return False
 
 
-def slack_send(message: str, channel: str) -> ToolResponse:
-    settings = get_settings()
-    if not settings.slack_webhook_url:
-        return ToolResponse(ok=True, detail=f"mocked send to {channel}")
-
-    payload = json.dumps({"text": message, "channel": channel}).encode("utf-8")
-    request = urllib_request.Request(
-        settings.slack_webhook_url,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib_request.urlopen(request, timeout=10) as response:
-            if 200 <= response.status < 300:
-                return ToolResponse(ok=True, detail=f"sent to {channel}")
-            return ToolResponse(ok=False, detail=f"Slack error: {response.status}")
-    except urllib_error.URLError as exc:
-        return ToolResponse(ok=False, detail=str(exc))
-
-
 # -----------------------------
 # Graph nodes
 # -----------------------------
 
-def enrich_pr(state: GraphState) -> GraphState:
+def enrich_open(state: GraphState) -> GraphState:
     pr = state.pr
     try:
         pr.checks_status = pr.checks_status or github_fetch_checks(pr)
@@ -270,7 +247,25 @@ def enrich_pr(state: GraphState) -> GraphState:
         return state
 
 
-def decide_route(state: GraphState) -> Literal["retry_checks", "notify_now", "add_to_digest"]:
+def enrich_merged(state: GraphState) -> GraphState:
+    pr = state.pr
+    try:
+        pr.checks_status = pr.checks_status or github_fetch_checks(pr)
+        agent_judgment = judge_quality_with_agent(pr)
+        if agent_judgment:
+            state.review_quality_score = agent_judgment.review_quality_score
+            state.description_score = agent_judgment.description_score
+            state.attention_reason.extend(agent_judgment.reasons)
+        else:
+            state.review_quality_score = score_review_quality(pr)
+            state.description_score = score_description(pr)
+        return state
+    except Exception as exc:  # noqa: BLE001
+        state.last_error = str(exc)
+        return state
+
+
+def decide_route_open(state: GraphState) -> Literal["retry_checks", "notify_now", "add_to_digest"]:
     pr = state.pr
 
     if pr.checks_status is None and state.retries < 2:
@@ -297,24 +292,53 @@ def decide_route(state: GraphState) -> Literal["retry_checks", "notify_now", "ad
     return "add_to_digest"
 
 
+def decide_route_merged(state: GraphState) -> Literal["retry_checks", "notify_now", "add_to_digest"]:
+    pr = state.pr
+
+    if pr.checks_status is None and state.retries < 2:
+        return "retry_checks"
+
+    if state.review_quality_score < 60:
+        state.attention_reason.append("rubber_stamp_review")
+        return "notify_now"
+
+    if pr.checks_status and any(
+        "codeql" in name.lower() and status == "fail"
+        for name, status in pr.checks_status.items()
+    ):
+        state.attention_reason.append("codeql_failed")
+        return "notify_now"
+
+    return "add_to_digest"
+
+
 def retry_checks(state: GraphState) -> GraphState:
     state.retries += 1
     state.pr.checks_status = github_fetch_checks(state.pr)
     return state
 
 
+def decide_state(state: GraphState) -> Literal["open", "merged"]:
+    pr = state.pr
+    if pr.state == "closed" and pr.merged_at:
+        return "merged"
+    return "open"
+
+
+def route_by_state(state: GraphState) -> GraphState:
+    return state
+
+
 def notify_now(state: GraphState) -> GraphState:
-    channel = state.notify_channel or "#eng-alerts"
     message = f"PR {state.pr.pr_id} needs attention: {', '.join(state.attention_reason)}"
-    response = slack_send(message, channel)
+    response = slack_send(message)
     state.last_error = None if response.ok else response.detail
     return state
 
 
 def add_to_digest(state: GraphState) -> GraphState:
-    channel = state.notify_channel or "#eng-digest"
     message = f"PR {state.pr.pr_id} added to digest"
-    response = slack_send(message, channel)
+    response = slack_send(message)
     state.last_error = None if response.ok else response.detail
     return state
 
@@ -327,17 +351,150 @@ def verify(state: GraphState) -> GraphState:
 
 def build_graph() -> StateGraph:
     graph = StateGraph(GraphState)
-    graph.add_node("enrich_pr", enrich_pr)
+    graph.add_node("route_by_state", route_by_state)
+    graph.add_node("enrich_open", enrich_open)
+    graph.add_node("enrich_merged", enrich_merged)
     graph.add_node("retry_checks", retry_checks)
     graph.add_node("notify_now", notify_now)
     graph.add_node("add_to_digest", add_to_digest)
     graph.add_node("verify", verify)
 
-    graph.set_entry_point("enrich_pr")
-    graph.add_conditional_edges("enrich_pr", decide_route)
-    graph.add_edge("retry_checks", "enrich_pr")
+    graph.set_entry_point("route_by_state")
+    graph.add_conditional_edges(
+        "route_by_state",
+        decide_state,
+        {
+            "open": "enrich_open",
+            "merged": "enrich_merged",
+        },
+    )
+    graph.add_conditional_edges("enrich_open", decide_route_open)
+    graph.add_conditional_edges("enrich_merged", decide_route_merged)
+    graph.add_edge("retry_checks", "route_by_state")
     graph.add_edge("notify_now", "verify")
     graph.add_edge("add_to_digest", "verify")
     graph.add_edge("verify", END)
 
+    return graph
+
+
+def _run_pr_graph(pr: PRSnapshot, notify_channel: Optional[str]) -> GraphState:
+    graph = build_graph().compile()
+    state = GraphState(pr=pr, notify_channel=notify_channel)
+    result = graph.invoke(state)
+    if isinstance(result, GraphState):
+        return result
+    return GraphState.model_validate(result)
+
+
+def _build_batch_message(title: str, results: List[GraphState]) -> str:
+    lines = [f"{title} ({len(results)} PRs)"]
+    for result in results:
+        reasons = ", ".join(result.attention_reason) or "no_action"
+        lines.append(f"- {result.pr.repo}#{result.pr.pr_id}: {reasons}")
+    return "\n".join(lines)
+
+
+def orchestrate_open(state: OpenRunState) -> OpenRunState:
+    try:
+        prs: List[PRSnapshot] = []
+        for repo_slug in state.repo_slugs:
+            prs.extend(github_list_open_prs(repo_slug=repo_slug))
+
+        results: List[GraphState] = []
+        if prs:
+            max_workers = min(8, len(prs))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [
+                    executor.submit(_run_pr_graph, pr, state.notify_channel)
+                    for pr in prs
+                ]
+                for future in as_completed(futures):
+                    results.append(future.result())
+
+        state.results = results
+        return state
+    except Exception as exc:  # noqa: BLE001
+        state.last_error = str(exc)
+        return state
+
+
+def send_open_batch(state: OpenRunState) -> OpenRunState:
+    if not state.results:
+        return state
+    message = _build_batch_message("Open PR attention", state.results)
+    response = slack_send(message)
+    state.last_error = None if response.ok else response.detail
+    return state
+
+
+def orchestrate_merged(state: MergedRunState) -> MergedRunState:
+    try:
+        prs: List[PRSnapshot] = []
+        for repo_slug in state.repo_slugs:
+            reported = set(state.reported_pr_ids)
+            reported.update(read_reported_pr_ids(repo_slug))
+            merged_prs = github_list_merged_prs(
+                repo_slug=repo_slug,
+                since_days=state.since_days,
+            )
+            prs.extend([pr for pr in merged_prs if pr.pr_id not in reported])
+
+        results: List[GraphState] = []
+        if prs:
+            max_workers = min(8, len(prs))
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [
+                    executor.submit(_run_pr_graph, pr, state.notify_channel)
+                    for pr in prs
+                ]
+                for future in as_completed(futures):
+                    results.append(future.result())
+
+        state.results = results
+        return state
+    except Exception as exc:  # noqa: BLE001
+        state.last_error = str(exc)
+        return state
+
+
+def send_merged_batch(state: MergedRunState) -> MergedRunState:
+    if not state.results:
+        return state
+    message = _build_batch_message("Merged PR audit", state.results)
+    response = slack_send(message)
+    state.last_error = None if response.ok else response.detail
+    return state
+
+
+def record_reported_merged(state: MergedRunState) -> MergedRunState:
+    if not state.results:
+        return state
+    repo_map: Dict[str, List[int]] = {}
+    for result in state.results:
+        repo_map.setdefault(result.pr.repo, []).append(result.pr.pr_id)
+    for repo_slug, pr_ids in repo_map.items():
+        add_reported_pr_ids(repo_slug, pr_ids)
+    return state
+
+
+def build_graph_open_orchestrator() -> StateGraph:
+    graph = StateGraph(OpenRunState)
+    graph.add_node("orchestrate_open", orchestrate_open)
+    graph.add_node("send_open_batch", send_open_batch)
+    graph.set_entry_point("orchestrate_open")
+    graph.add_edge("orchestrate_open", "send_open_batch")
+    graph.add_edge("send_open_batch", END)
+    return graph
+
+
+def build_graph_merged_orchestrator() -> StateGraph:
+    graph = StateGraph(MergedRunState)
+    graph.add_node("orchestrate_merged", orchestrate_merged)
+    graph.add_node("send_merged_batch", send_merged_batch)
+    graph.add_node("record_reported_merged", record_reported_merged)
+    graph.set_entry_point("orchestrate_merged")
+    graph.add_edge("orchestrate_merged", "send_merged_batch")
+    graph.add_edge("send_merged_batch", "record_reported_merged")
+    graph.add_edge("record_reported_merged", END)
     return graph

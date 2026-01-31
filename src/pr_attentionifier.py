@@ -3,11 +3,16 @@ from __future__ import annotations
 import argparse
 
 from config import configure_langsmith_tracing, get_settings
-from models import GraphState, PRSnapshot
-from nodes import build_graph, github_get_pr, github_list_open_prs
+from models import GraphState, MergedRunState, OpenRunState, PRSnapshot
+from nodes import (
+    build_graph,
+    build_graph_merged_orchestrator,
+    build_graph_open_orchestrator,
+    github_get_pr,
+)
 
 
-def run_once(pr: PRSnapshot, notify_channel: str | None = None) -> GraphState:
+def run_once(pr: PRSnapshot, notify_channel: str | None = None, graph_name: str = "open") -> GraphState:
     configure_langsmith_tracing()
     graph = build_graph().compile()
     settings = get_settings()
@@ -25,12 +30,16 @@ def main() -> None:
     configure_langsmith_tracing()
     _ = get_settings()
     parser = argparse.ArgumentParser(description="Run PR attentionifier")
-    parser.add_argument("--mermaid", action="store_true", help="Print graph mermaid")
+    parser.add_argument(
+        "graph",
+        choices=["open", "merged", "mermaid"],
+        help="Graph to run (open or merged), or print mermaid",
+    )
     parser.add_argument("--repo", help="Repo slug in owner/repo format")
     parser.add_argument("--pr", type=int, help="PR number to evaluate")
     args = parser.parse_args()
 
-    if args.mermaid:
+    if args.graph == "mermaid":
         graph = build_graph().compile()
         print(graph.get_graph().draw_mermaid())
         return
@@ -39,7 +48,7 @@ def main() -> None:
         if not args.repo or args.pr is None:
             raise SystemExit("Both --repo and --pr are required to evaluate a single PR")
         pr = github_get_pr(repo_slug=args.repo, pr_number=args.pr)
-        result = run_once(pr)
+        result = run_once(pr, graph_name=args.graph)
         print(
             {
                 "pr_id": result.pr.pr_id,
@@ -52,19 +61,31 @@ def main() -> None:
         return
 
     repo_slugs = get_settings().github_repo_slugs
-    for slug in repo_slugs:
-        for pr in github_list_open_prs(repo_slug=slug):
-            result = run_once(pr)
-            # print(result.model_dump_json())
-            print(
-                {
-                    "pr_id": result.pr.pr_id,
-                    "reasons": result.attention_reason,
-                    "review_quality": result.review_quality_score,
-                    "description_quality": result.description_score,
-                    "last_error": result.last_error,
-                }
-            )
+    if args.graph == "merged":
+        graph = build_graph_merged_orchestrator().compile()
+        state = MergedRunState(repo_slugs=repo_slugs)
+        result = graph.invoke(state)
+        if not isinstance(result, MergedRunState):
+            result = MergedRunState.model_validate(result)
+        print(
+            {
+                "count": len(result.results),
+                "last_error": result.last_error,
+            }
+        )
+        return
+
+    graph = build_graph_open_orchestrator().compile()
+    state = OpenRunState(repo_slugs=repo_slugs)
+    result = graph.invoke(state)
+    if not isinstance(result, OpenRunState):
+        result = OpenRunState.model_validate(result)
+    print(
+        {
+            "count": len(result.results),
+            "last_error": result.last_error,
+        }
+    )
 
 
 if __name__ == "__main__":
