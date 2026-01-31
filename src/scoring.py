@@ -100,7 +100,10 @@ Return JSON with: review_quality_score (0-100), description_score (0-100), reaso
             ]
         )
         settings = get_settings()
-        model = ChatOpenAI(model=settings.openai_model, temperature=0)
+        model_kwargs = {"model": settings.openai_model, "temperature": 0}
+        if settings.openai_api_key:
+            model_kwargs["api_key"] = settings.openai_api_key
+        model = ChatOpenAI(**model_kwargs)
         chain = prompt | model | parser
         return chain.invoke({"snapshot": pr.model_dump()})
     except Exception:  # noqa: BLE001
