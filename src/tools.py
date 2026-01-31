@@ -31,24 +31,20 @@ def _run_command(command: List[str]) -> str:
 def gh_api(
     endpoint: str,
     params: Optional[Dict[str, str]] = None,
-    use_cache: bool = True,
 ) -> object:
-    if use_cache:
-        cached = read_cached_response(endpoint, params)
-        if cached is not None:
-            return cached
     command = ["gh", "api", "-X", "GET", endpoint]
     if params:
         for key, value in params.items():
             command.extend(["-f", f"{key}={value}"])
     output = _run_command(command)
     payload = json.loads(output) if output else {}
-    if use_cache:
-        write_cached_response(endpoint, params, payload)
     return payload
 
 
-def gh_api_paginated(endpoint: str, params: Optional[Dict[str, str]] = None) -> List[dict]:
+def gh_api_paginated(
+    endpoint: str,
+    params: Optional[Dict[str, str]] = None,
+) -> List[dict]:
     page = 1
     items: List[dict] = []
     while True:
@@ -61,6 +57,42 @@ def gh_api_paginated(endpoint: str, params: Optional[Dict[str, str]] = None) -> 
         items.extend(payload)
         page += 1
     return items
+
+
+def get_pr_details(repo_slug: str, pr_number: int) -> Dict[str, object]:
+    cache_key = f"pr_details::{repo_slug}#{pr_number}"
+    cached = read_cached_response(cache_key)
+    if cached is not None:
+        return cached
+
+    pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
+    files_payload = gh_api_paginated(
+        f"repos/{repo_slug}/pulls/{pr_number}/files",
+    )
+    reviews_payload = gh_api_paginated(
+        f"repos/{repo_slug}/pulls/{pr_number}/reviews",
+    )
+
+    combined = {
+        "detail": pr_detail,
+        "files": files_payload,
+        "reviews": reviews_payload,
+    }
+    write_cached_response(cache_key, combined)
+    return combined
+
+
+def get_pr_commits(repo_slug: str, pr_number: int) -> List[dict]:
+    cache_key = f"pr_commits::{repo_slug}#{pr_number}"
+    cached = read_cached_response(cache_key)
+    if cached is not None:
+        return cached if isinstance(cached, list) else []
+
+    commits = gh_api_paginated(
+        f"repos/{repo_slug}/pulls/{pr_number}/commits",
+    )
+    write_cached_response(cache_key, commits)
+    return commits
 
 
 # -----------------------------

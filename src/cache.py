@@ -1,37 +1,22 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict
 
 
 _CACHE_DIR = Path(__file__).resolve().parent.parent / "_cache"
 _REPORTED_MERGED_FILE = _CACHE_DIR / "reported_merged.json"
 
 
-def _cache_key(endpoint: str, params: Optional[Dict[str, str]] = None) -> str:
-    payload = {
-        "endpoint": endpoint,
-        "params": params or {},
-    }
-    raw = json.dumps(payload, sort_keys=True).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()
+def _cache_filename(key: str) -> str:
+    safe_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", key).strip("_") or "cache"
+    return f"{safe_key}.json"
 
 
-def _cache_filename(endpoint: str, params: Optional[Dict[str, str]] = None) -> str:
-    key = _cache_key(endpoint, params)
-    match = re.search(r"^repos/(?P<repo>[^/]+/[^/]+)/pulls/(?P<pr>\d+)", endpoint)
-    if match:
-        repo_slug = match.group("repo").replace("/", "_")
-        pr_number = match.group("pr")
-        return f"{repo_slug}_pr{pr_number}__{key}.json"
-    return f"{key}.json"
-
-
-def read_cached_response(endpoint: str, params: Optional[Dict[str, str]] = None) -> Optional[object]:
-    path = _CACHE_DIR / _cache_filename(endpoint, params)
+def read_cached_response(key: str) -> Optional[object]:
+    path = _CACHE_DIR / _cache_filename(key)
     if not path.exists():
         return None
     try:
@@ -40,13 +25,9 @@ def read_cached_response(endpoint: str, params: Optional[Dict[str, str]] = None)
         return None
 
 
-def write_cached_response(
-    endpoint: str,
-    params: Optional[Dict[str, str]],
-    payload: object,
-) -> None:
+def write_cached_response(key: str, payload: object) -> None:
     _CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    path = _CACHE_DIR / _cache_filename(endpoint, params)
+    path = _CACHE_DIR / _cache_filename(key)
     try:
         path.write_text(json.dumps(payload), encoding="utf-8")
     except Exception:  # noqa: BLE001

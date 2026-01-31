@@ -13,7 +13,7 @@ from scoring import (
     score_review_quality,
     score_significance,
 )
-from tools import gh_api, gh_api_paginated, slack_send
+from tools import get_pr_commits, get_pr_details, gh_api, gh_api_paginated, slack_send
 
 
 # -----------------------------
@@ -81,14 +81,13 @@ def _build_pr_snapshot(
 def github_get_pr(repo_slug: Optional[str] = None, pr_number: Optional[int] = None) -> PRSnapshot:
     if not repo_slug or not pr_number:
         raise RuntimeError("repo_slug and pr_number are required")
-    pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
-    files_payload = gh_api_paginated(
-        f"repos/{repo_slug}/pulls/{pr_number}/files",
+    payload = get_pr_details(repo_slug, pr_number)
+    return _build_pr_snapshot(
+        repo_slug,
+        payload.get("detail", {}),
+        payload.get("files", []),
+        payload.get("reviews", []),
     )
-    reviews_payload = gh_api_paginated(
-        f"repos/{repo_slug}/pulls/{pr_number}/reviews",
-    )
-    return _build_pr_snapshot(repo_slug, pr_detail, files_payload, reviews_payload)
 
 
 def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
@@ -105,16 +104,15 @@ def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
         if not pr_number:
             continue
 
-        pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
-        files_payload = gh_api_paginated(
-            f"repos/{repo_slug}/pulls/{pr_number}/files",
-        )
-        reviews_payload = gh_api_paginated(
-            f"repos/{repo_slug}/pulls/{pr_number}/reviews",
-        )
+        payload = get_pr_details(repo_slug, pr_number)
 
         snapshots.append(
-            _build_pr_snapshot(repo_slug, pr_detail, files_payload, reviews_payload)
+            _build_pr_snapshot(
+                repo_slug,
+                payload.get("detail", {}),
+                payload.get("files", []),
+                payload.get("reviews", []),
+            )
         )
 
     return snapshots
@@ -136,7 +134,6 @@ def github_list_merged_prs(
         payload = gh_api(
             "search/issues",
             {"q": query, "per_page": "100", "page": str(page)},
-            use_cache=False,
         )
         page_items = payload.get("items", []) if isinstance(payload, dict) else []
         if not page_items:
@@ -150,16 +147,15 @@ def github_list_merged_prs(
         if not pr_number:
             continue
 
-        pr_detail = gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
-        files_payload = gh_api_paginated(
-            f"repos/{repo_slug}/pulls/{pr_number}/files",
-        )
-        reviews_payload = gh_api_paginated(
-            f"repos/{repo_slug}/pulls/{pr_number}/reviews",
-        )
+        payload = get_pr_details(repo_slug, pr_number)
 
         snapshots.append(
-            _build_pr_snapshot(repo_slug, pr_detail, files_payload, reviews_payload)
+            _build_pr_snapshot(
+                repo_slug,
+                payload.get("detail", {}),
+                payload.get("files", []),
+                payload.get("reviews", []),
+            )
         )
 
     return snapshots
@@ -212,9 +208,7 @@ def github_get_blame_ownership(pr: PRSnapshot) -> bool:
     viewer = gh_api("user").get("login")
     if not viewer:
         return False
-    commits = gh_api_paginated(
-        f"repos/{repo_slug}/pulls/{pr.pr_id}/commits",
-    )
+    commits = get_pr_commits(repo_slug, pr.pr_id)
     for commit in commits:
         author = commit.get("author", {}).get("login")
         committer = commit.get("committer", {}).get("login")
