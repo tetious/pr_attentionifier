@@ -227,12 +227,39 @@ def github_get_blame_ownership(pr: PRSnapshot) -> bool:
 # Graph nodes
 # -----------------------------
 
-def enrich_open(state: GraphState) -> GraphState:
-    pr = state.pr
+def _with_error_guard(state: GraphState, action: str, fn) -> GraphState:
     try:
-        pr.checks_status = pr.checks_status or github_fetch_checks(pr)
-        state.ownership_match = github_get_blame_ownership(pr)
-        state.significance_score = score_significance(pr)
+        fn()
+        return state
+    except Exception as exc:  # noqa: BLE001
+        state.last_error = f"{action}: {exc}"
+        return state
+
+
+def enrich_checks(state: GraphState) -> GraphState:
+    pr = state.pr
+    return _with_error_guard(
+        state,
+        "enrich_checks",
+        lambda: setattr(pr, "checks_status", pr.checks_status or github_fetch_checks(pr)),
+    )
+
+
+def enrich_open_metadata(state: GraphState) -> GraphState:
+    pr = state.pr
+    return _with_error_guard(
+        state,
+        "enrich_open_metadata",
+        lambda: (
+            setattr(state, "ownership_match", github_get_blame_ownership(pr)),
+            setattr(state, "significance_score", score_significance(pr)),
+        ),
+    )
+
+
+def enrich_quality(state: GraphState) -> GraphState:
+    pr = state.pr
+    def _apply_quality() -> None:
         agent_judgment = judge_quality_with_agent(pr)
         if agent_judgment:
             state.review_quality_score = agent_judgment.review_quality_score
@@ -241,28 +268,8 @@ def enrich_open(state: GraphState) -> GraphState:
         else:
             state.review_quality_score = score_review_quality(pr)
             state.description_score = score_description(pr)
-        return state
-    except Exception as exc:  # noqa: BLE001
-        state.last_error = str(exc)
-        return state
 
-
-def enrich_merged(state: GraphState) -> GraphState:
-    pr = state.pr
-    try:
-        pr.checks_status = pr.checks_status or github_fetch_checks(pr)
-        agent_judgment = judge_quality_with_agent(pr)
-        if agent_judgment:
-            state.review_quality_score = agent_judgment.review_quality_score
-            state.description_score = agent_judgment.description_score
-            state.attention_reason.extend(agent_judgment.reasons)
-        else:
-            state.review_quality_score = score_review_quality(pr)
-            state.description_score = score_description(pr)
-        return state
-    except Exception as exc:  # noqa: BLE001
-        state.last_error = str(exc)
-        return state
+    return _with_error_guard(state, "enrich_quality", _apply_quality)
 
 
 def decide_route_open(state: GraphState) -> Literal["retry_checks", "notify_now", "add_to_digest"]:
@@ -352,8 +359,11 @@ def verify(state: GraphState) -> GraphState:
 def build_graph() -> StateGraph:
     graph = StateGraph(GraphState)
     graph.add_node("route_by_state", route_by_state)
-    graph.add_node("enrich_open", enrich_open)
-    graph.add_node("enrich_merged", enrich_merged)
+    graph.add_node("enrich_checks_open", enrich_checks)
+    graph.add_node("enrich_checks_merged", enrich_checks)
+    graph.add_node("enrich_open_metadata", enrich_open_metadata)
+    graph.add_node("enrich_quality_open", enrich_quality)
+    graph.add_node("enrich_quality_merged", enrich_quality)
     graph.add_node("retry_checks", retry_checks)
     graph.add_node("notify_now", notify_now)
     graph.add_node("add_to_digest", add_to_digest)
@@ -364,12 +374,15 @@ def build_graph() -> StateGraph:
         "route_by_state",
         decide_state,
         {
-            "open": "enrich_open",
-            "merged": "enrich_merged",
+            "open": "enrich_checks_open",
+            "merged": "enrich_checks_merged",
         },
     )
-    graph.add_conditional_edges("enrich_open", decide_route_open)
-    graph.add_conditional_edges("enrich_merged", decide_route_merged)
+    graph.add_edge("enrich_checks_open", "enrich_open_metadata")
+    graph.add_edge("enrich_open_metadata", "enrich_quality_open")
+    graph.add_edge("enrich_checks_merged", "enrich_quality_merged")
+    graph.add_conditional_edges("enrich_quality_open", decide_route_open)
+    graph.add_conditional_edges("enrich_quality_merged", decide_route_merged)
     graph.add_edge("retry_checks", "route_by_state")
     graph.add_edge("notify_now", "verify")
     graph.add_edge("add_to_digest", "verify")
