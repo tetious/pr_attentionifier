@@ -6,6 +6,7 @@ from langchain_core.output_parsers import PydanticOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 
+from config import get_settings
 from models import PRSnapshot, QualityJudgment
 
 
@@ -98,7 +99,8 @@ Return JSON with: review_quality_score (0-100), description_score (0-100), reaso
                 ),
             ]
         )
-        model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+        settings = get_settings()
+        model = ChatOpenAI(model=settings.openai_model, temperature=0)
         chain = prompt | model | parser
         return chain.invoke({"snapshot": pr.model_dump()})
     except Exception:  # noqa: BLE001

@@ -2,17 +2,23 @@ from __future__ import annotations
 
 import sys
 
+from config import get_settings
 from models import GraphState, PRSnapshot
 from nodes import build_graph, github_list_open_prs
 
 
-def run_once(pr: PRSnapshot) -> GraphState:
+def run_once(pr: PRSnapshot, notify_channel: str | None = None) -> GraphState:
     graph = build_graph().compile()
-    state = GraphState(pr=pr)
+    settings = get_settings()
+    state = GraphState(
+        pr=pr,
+        notify_channel=notify_channel or settings.slack_default_alert_channel,
+    )
     return graph.invoke(state)
 
 
 def main() -> None:
+    _ = get_settings()
     if "--mermaid" in sys.argv:
         graph = build_graph().compile()
         print(graph.get_graph().draw_mermaid())
