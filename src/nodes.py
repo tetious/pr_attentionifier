@@ -70,6 +70,75 @@ def _gh_api_paginated(endpoint: str, params: Optional[Dict[str, str]] = None) ->
 # Tool implementations (GitHub/Slack)
 # -----------------------------
 
+def _build_pr_snapshot(
+    repo_slug: str,
+    pr_detail: dict,
+    files_payload: List[dict],
+    reviews_payload: List[dict],
+) -> PRSnapshot:
+    files_touched = [f.get("filename") for f in files_payload if f.get("filename")]
+
+    latest_reviews: Dict[str, dict] = {}
+    for review in reviews_payload:
+        user = review.get("user", {}).get("login")
+        if user:
+            latest_reviews[user] = review
+
+    approvals = sum(
+        1 for review in latest_reviews.values() if review.get("state") == "APPROVED"
+    )
+    comments = [
+        review.get("body", "")
+        for review in latest_reviews.values()
+        if review.get("body")
+    ]
+
+    reviewers = sorted({
+        *[r.get("login") for r in pr_detail.get("requested_reviewers", []) if r.get("login")],
+        *[r for r in latest_reviews.keys() if r],
+    })
+
+    pushed_at = pr_detail.get("pushed_at") or pr_detail.get("updated_at")
+    last_push_minutes_ago = None
+    if pushed_at:
+        pushed_dt = datetime.fromisoformat(pushed_at.replace("Z", "+00:00"))
+        last_push_minutes_ago = int(
+            (datetime.now(timezone.utc) - pushed_dt).total_seconds() / 60
+        )
+
+    return PRSnapshot(
+        pr_id=pr_detail.get("number", 0),
+        repo=repo_slug,
+        url=pr_detail.get("html_url", ""),
+        author=pr_detail.get("user", {}).get("login", ""),
+        updated_at=pr_detail.get("updated_at", ""),
+        files_touched=files_touched,
+        labels=[lbl.get("name") for lbl in pr_detail.get("labels", []) if lbl.get("name")],
+        reviewers=reviewers,
+        checks_status=None,
+        review_status={"approvals": approvals, "comments": comments},
+        description=pr_detail.get("body") or "",
+        diff_stats={
+            "files": pr_detail.get("changed_files", 0),
+            "loc": pr_detail.get("additions", 0) + pr_detail.get("deletions", 0),
+        },
+        last_push_minutes_ago=last_push_minutes_ago,
+    )
+
+
+def github_get_pr(repo_slug: Optional[str] = None, pr_number: Optional[int] = None) -> PRSnapshot:
+    if not repo_slug or not pr_number:
+        raise RuntimeError("repo_slug and pr_number are required")
+    pr_detail = _gh_api(f"repos/{repo_slug}/pulls/{pr_number}")
+    files_payload = _gh_api_paginated(
+        f"repos/{repo_slug}/pulls/{pr_number}/files",
+    )
+    reviews_payload = _gh_api_paginated(
+        f"repos/{repo_slug}/pulls/{pr_number}/reviews",
+    )
+    return _build_pr_snapshot(repo_slug, pr_detail, files_payload, reviews_payload)
+
+
 def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
     if not repo_slug:
         raise RuntimeError("repo_slug is required")
@@ -92,55 +161,8 @@ def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
             f"repos/{repo_slug}/pulls/{pr_number}/reviews",
         )
 
-        files_touched = [f.get("filename") for f in files_payload if f.get("filename")]
-
-        latest_reviews: Dict[str, dict] = {}
-        for review in reviews_payload:
-            user = review.get("user", {}).get("login")
-            if user:
-                latest_reviews[user] = review
-
-        approvals = sum(
-            1 for review in latest_reviews.values() if review.get("state") == "APPROVED"
-        )
-        comments = [
-            review.get("body", "")
-            for review in latest_reviews.values()
-            if review.get("body")
-        ]
-
-        reviewers = sorted({
-            *[r.get("login") for r in pr_detail.get("requested_reviewers", []) if r.get("login")],
-            *[r for r in latest_reviews.keys() if r],
-        })
-
-        pushed_at = pr_detail.get("pushed_at") or pr_detail.get("updated_at")
-        last_push_minutes_ago = None
-        if pushed_at:
-            pushed_dt = datetime.fromisoformat(pushed_at.replace("Z", "+00:00"))
-            last_push_minutes_ago = int(
-                (datetime.now(timezone.utc) - pushed_dt).total_seconds() / 60
-            )
-
         snapshots.append(
-            PRSnapshot(
-                pr_id=pr_detail.get("number", pr_number),
-                repo=repo_slug,
-                url=pr_detail.get("html_url", ""),
-                author=pr_detail.get("user", {}).get("login", ""),
-                updated_at=pr_detail.get("updated_at", ""),
-                files_touched=files_touched,
-                labels=[lbl.get("name") for lbl in pr_detail.get("labels", []) if lbl.get("name")],
-                reviewers=reviewers,
-                checks_status=None,
-                review_status={"approvals": approvals, "comments": comments},
-                description=pr_detail.get("body") or "",
-                diff_stats={
-                    "files": pr_detail.get("changed_files", 0),
-                    "loc": pr_detail.get("additions", 0) + pr_detail.get("deletions", 0),
-                },
-                last_push_minutes_ago=last_push_minutes_ago,
-            )
+            _build_pr_snapshot(repo_slug, pr_detail, files_payload, reviews_payload)
         )
 
     return snapshots
