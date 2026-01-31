@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import sys
 
-from config import get_settings
+from config import configure_langsmith_tracing, get_settings
 from models import GraphState, PRSnapshot
 from nodes import build_graph, github_list_open_prs
 
 
 def run_once(pr: PRSnapshot, notify_channel: str | None = None) -> GraphState:
+    configure_langsmith_tracing()
     graph = build_graph().compile()
     settings = get_settings()
     state = GraphState(
@@ -21,6 +22,7 @@ def run_once(pr: PRSnapshot, notify_channel: str | None = None) -> GraphState:
 
 
 def main() -> None:
+    configure_langsmith_tracing()
     _ = get_settings()
     if "--mermaid" in sys.argv:
         graph = build_graph().compile()
