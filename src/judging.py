@@ -75,7 +75,7 @@ Signals to consider for review quality (negative):
 
 Signals to consider for review quality (positive):
 - mix of CHANGES_REQUESTED and APPROVED across reviewers indicating iteration
-- multiple human reviewers participated
+- multiple human reviewers participated (with comments or approvals)
 - substantive feedback (review comments or detailed review bodies)
 - follow-up comments after changes were requested
 
@@ -114,9 +114,11 @@ Description quality rubric (use content of description):
 Scoring guidance:
 - Use the rubric band first, then adjust within the band based on quantity/quality of feedback.
 - Avoid penalizing mixed CHANGES_REQUESTED + APPROVED; this is generally a positive signal.
+- Ignore requested/assigned reviewers who did not comment or approve.
 - If there are zero human approvals and the PR is not merged, do not score review quality; return review_score = 0 and add a review_signals entry like "No approvals yet; review quality not assessed".
-- If the PR is merged with zero approvals, treat this as a major negative signal and score review quality at -100.
+- If the PR is merged with zero approvals, treat this as a major negative signal, score review quality at -100, and add a review_signals entry like "Merged with zero approvals; SOC2 violation.".
 - If the description is empty or only whitespace, set description_score = 0 and add a description_signals entry like "Description is empty".
+- If the description is an unaltered copy of an auto-generated template (e.g., "Pull Request Overview" from Copilot), set description_score = 0.
 
 Output rules for signals:
 - Use short natural-language sentences (3–12 words).
