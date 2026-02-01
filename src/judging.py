@@ -16,6 +16,46 @@ def judge_quality_with_agent(pr: PRSnapshot) -> Optional[QualityJudgment]:
     Returns None if the model can't be called (e.g., missing API key).
     """
     try:
+        def _is_bot_type(actor_type: object) -> bool:
+            if not actor_type:
+                return False
+            return str(actor_type).lower() == "bot"
+
+        def _is_bot_review(review: dict) -> bool:
+            return _is_bot_type(review.get("type"))
+
+        def _is_pull_request_overview(body: object) -> bool:
+            if not body:
+                return False
+            return "pull request overview" in str(body).lower()
+
+        def _strip_copilot_review_content(snapshot: dict) -> dict:
+            review_status = snapshot.get("review_status") or {}
+            reviews = review_status.get("reviews") or []
+            review_comments = review_status.get("review_comments") or []
+
+            filtered_reviews = [
+                r
+                for r in reviews
+                if not (
+                    _is_bot_review(r)
+                    and _is_pull_request_overview(r.get("body"))
+                )
+            ]
+            filtered_review_comments = [
+                c
+                for c in review_comments
+                if not (
+                    _is_bot_review(c)
+                    and _is_pull_request_overview(c.get("body"))
+                )
+            ]
+
+            review_status["reviews"] = filtered_reviews
+            review_status["review_comments"] = filtered_review_comments
+            snapshot["review_status"] = review_status
+            return snapshot
+
         parser = PydanticOutputParser(pydantic_object=QualityJudgment)
         prompt = ChatPromptTemplate.from_messages(
             [
@@ -44,7 +84,7 @@ Signals to consider for description quality (negative):
 - no summary/intent
 - no testing notes
 - no issue/ticket link
-- large diff without risk notes
+- large diff (more than 1000 lines) without risk notes
 - ambiguous scope or unclear impact
 
 Signals to consider for description quality (positive):
@@ -74,8 +114,17 @@ Description quality rubric (use content of description):
 Scoring guidance:
 - Use the rubric band first, then adjust within the band based on quantity/quality of feedback.
 - Avoid penalizing mixed CHANGES_REQUESTED + APPROVED; this is generally a positive signal.
+- If there are zero human approvals and the PR is not merged, do not score review quality; return review_score = 0 and add a review_signals entry like "No approvals yet; review quality not assessed".
+- If the PR is merged with zero approvals, treat this as a major negative signal and score review quality at -100.
+- If the description is empty or only whitespace, set description_score = 0 and add a description_signals entry like "Description is empty".
 
-Return JSON with: review_quality_score (0-100), description_score (0-100), review_signals (array), description_signals (array).
+Output rules for signals:
+- Use short natural-language sentences (3–12 words).
+- Include "positive:" and "negative:" prefixes to indicate signal type.
+- Keep each signal self-contained and human-readable.
+
+IMPORTANT:
+Return JSON with: review_score (0-100), description_score (0-100), review_signals (array), description_signals (array).
 """,
                 ),
             ]
@@ -86,6 +135,9 @@ Return JSON with: review_quality_score (0-100), description_score (0-100), revie
             model_kwargs["api_key"] = settings.openai_api_key
         model = ChatOpenAI(**model_kwargs)
         chain = prompt | model | parser
-        return chain.invoke({"snapshot": pr.model_dump()})
+        snapshot = pr.model_dump(exclude_none=False)
+        snapshot["description"] = pr.description or ""
+        snapshot = _strip_copilot_review_content(snapshot)
+        return chain.invoke({"snapshot": snapshot})
     except Exception:  # noqa: BLE001
         return None
