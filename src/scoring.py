@@ -1,13 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional
-
-from langchain_core.output_parsers import PydanticOutputParser
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_openai import ChatOpenAI
-
-from config import get_settings
-from models import PRSnapshot, QualityJudgment
+from models import PRSnapshot
 
 
 def score_significance(pr: PRSnapshot) -> int:
@@ -61,50 +54,3 @@ def score_description(pr: PRSnapshot) -> int:
     return 100 if tiny_pr else max(score, 0)
 
 
-def judge_quality_with_agent(pr: PRSnapshot) -> Optional[QualityJudgment]:
-    """
-    Uses an LLM agent to judge review/description quality based on the plan's signals.
-    Returns None if the model can't be called (e.g., missing API key).
-    """
-    try:
-        parser = PydanticOutputParser(pydantic_object=QualityJudgment)
-        prompt = ChatPromptTemplate.from_messages(
-            [
-                (
-                    "system",
-                    "You score PR review quality and PR description quality based on the provided signals. "
-                    "Be consistent and conservative. Return JSON only.",
-                ),
-                (
-                    "user",
-                    """
-Signals to consider for review quality:
-- very short approval body (<20 chars) or emoji-only
-- approval before checks pass
-- approval within minutes of last push on large diffs
-- large diff + single short approval + no follow-up comments
-
-Signals to consider for description quality:
-- missing or very short body (<100 chars)
-- no summary/intent
-- no testing notes
-- no issue/ticket link
-- large diff without risk notes
-
-PR snapshot:
-{snapshot}
-
-Return JSON with: review_quality_score (0-100), description_score (0-100), reasons (array).
-""",
-                ),
-            ]
-        )
-        settings = get_settings()
-        model_kwargs = {"model": settings.openai_model, "temperature": 0}
-        if settings.openai_api_key:
-            model_kwargs["api_key"] = settings.openai_api_key
-        model = ChatOpenAI(**model_kwargs)
-        chain = prompt | model | parser
-        return chain.invoke({"snapshot": pr.model_dump()})
-    except Exception:  # noqa: BLE001
-        return None

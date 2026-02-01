@@ -59,7 +59,8 @@ class MergedRunState(BaseModel):
 class QualityJudgment(BaseModel):
     review_quality_score: int = Field(ge=0, le=100)
     description_score: int = Field(ge=0, le=100)
-    reasons: List[str] = Field(default_factory=list)
+    review_signals: List[str] = Field(default_factory=list)
+    description_signals: List[str] = Field(default_factory=list)
 
 
 @dataclass

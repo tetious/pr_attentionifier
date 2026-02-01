@@ -7,12 +7,8 @@ from langgraph.graph import END, StateGraph
 
 from cache import add_reported_pr_ids, read_reported_pr_ids
 from models import GraphState, MergedRunState, OpenRunState, PRSnapshot
-from scoring import (
-    judge_quality_with_agent,
-    score_description,
-    score_review_quality,
-    score_significance,
-)
+from judging import judge_quality_with_agent
+from scoring import score_description, score_review_quality, score_significance
 from tools import get_pr_commits, get_pr_details, gh_api, gh_api_paginated, slack_send
 
 
@@ -35,21 +31,51 @@ def _build_pr_snapshot(
         if user:
             latest_reviews[user] = review
 
-    approvals = sum(
-        1 for review in latest_reviews.values() if review.get("state") == "APPROVED"
-    )
+    approvals = 0
+    approvals_by_type = {"Bot": 0, "User": 0, "Unknown": 0}
+    comments_by_type: Dict[str, List[str]] = {"Bot": [], "User": [], "Unknown": []}
+
+    for review in latest_reviews.values():
+        actor_type = review.get("user", {}).get("type") or "Unknown"
+        if actor_type not in comments_by_type:
+            actor_type = "Unknown"
+        if review.get("state") == "APPROVED":
+            approvals += 1
+            approvals_by_type[actor_type] += 1
+        if review.get("body"):
+            comments_by_type[actor_type].append(review.get("body", ""))
+
+    for comment in review_comments_payload:
+        actor_type = comment.get("user", {}).get("type") or "Unknown"
+        if actor_type not in comments_by_type:
+            actor_type = "Unknown"
+        if comment.get("body"):
+            comments_by_type[actor_type].append(comment.get("body", ""))
+
     comments = [
-        review.get("body", "")
-        for review in latest_reviews.values()
-        if review.get("body")
+        *comments_by_type.get("Bot", []),
+        *comments_by_type.get("User", []),
+        *comments_by_type.get("Unknown", []),
     ]
-    comments.extend(
-        [
-            comment.get("body", "")
-            for comment in review_comments_payload
-            if comment.get("body")
-        ]
-    )
+
+    tagged_reviews = [
+        {
+            "user": review.get("user", {}).get("login", ""),
+            "type": review.get("user", {}).get("type", "Unknown"),
+            "state": review.get("state", ""),
+            "body": review.get("body", ""),
+        }
+        for review in reviews_payload
+    ]
+    tagged_review_comments = [
+        {
+            "user": comment.get("user", {}).get("login", ""),
+            "type": comment.get("user", {}).get("type", "Unknown"),
+            "body": comment.get("body", ""),
+            "path": comment.get("path", ""),
+        }
+        for comment in review_comments_payload
+    ]
 
     reviewers = sorted({
         *[r.get("login") for r in pr_detail.get("requested_reviewers", []) if r.get("login")],
@@ -76,7 +102,14 @@ def _build_pr_snapshot(
         labels=[lbl.get("name") for lbl in pr_detail.get("labels", []) if lbl.get("name")],
         reviewers=reviewers,
         checks_status=None,
-        review_status={"approvals": approvals, "comments": comments},
+        review_status={
+            "approvals": approvals,
+            "approvals_by_type": approvals_by_type,
+            "comments": comments,
+            "comments_by_type": comments_by_type,
+            "reviews": tagged_reviews,
+            "review_comments": tagged_review_comments,
+        },
         description=pr_detail.get("body") or "",
         diff_stats={
             "files": pr_detail.get("changed_files", 0),
@@ -298,7 +331,20 @@ def enrich_quality(state: GraphState) -> GraphState:
         if agent_judgment:
             state.review_quality_score = agent_judgment.review_quality_score
             state.description_score = agent_judgment.description_score
-            state.attention_reason.extend(agent_judgment.reasons)
+            state.attention_reason.extend(
+                [
+                    f"Review: {signal}"
+                    for signal in agent_judgment.review_signals
+                    if signal
+                ]
+            )
+            state.attention_reason.extend(
+                [
+                    f"Description: {signal}"
+                    for signal in agent_judgment.description_signals
+                    if signal
+                ]
+            )
     return state
 
 
