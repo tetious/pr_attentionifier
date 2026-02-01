@@ -39,12 +39,20 @@ Signals to consider for review quality (positive):
 - substantive feedback (review comments or detailed review bodies)
 - follow-up comments after changes were requested
 
-Signals to consider for description quality:
+Signals to consider for description quality (negative):
 - missing or very short body (<100 chars)
 - no summary/intent
 - no testing notes
 - no issue/ticket link
 - large diff without risk notes
+- ambiguous scope or unclear impact
+
+Signals to consider for description quality (positive):
+- clear summary of changes and intent
+- testing notes with commands/results
+- links to issue/ticket or related context
+- risk/rollout notes for large diffs
+- screenshots/logs for UI or behavior changes
 
 PR snapshot:
 {snapshot}
@@ -55,6 +63,13 @@ Review quality rubric (use content of comments):
 - 60-74 (Adequate): Review performed but mostly high-level or brief; limited code-specific feedback; approval given with minimal questions; little iteration.
 - 40-59 (Weak): Mostly perfunctory approvals (short/emoji), minimal substance, or reviewer missed obvious issues; weak engagement with risks/tests.
 - 0-39 (Poor): No meaningful human review or approvals are premature/unchecked; signals suggest rubber-stamping.
+
+Description quality rubric (use content of description):
+- 90-100 (Excellent): Clear summary/intent, scope, testing notes, and risk/rollout; links to issues; includes artifacts (screenshots/logs) when relevant.
+- 75-89 (Strong): Summary and testing notes present; links to context; minor gaps in risks or artifacts.
+- 60-74 (Adequate): Basic summary or intent stated; minimal testing detail or missing links; still understandable.
+- 40-59 (Weak): Vague or incomplete description; missing testing and context links; unclear impact.
+- 0-39 (Poor): Empty or near-empty description; no testing or context; unclear what changed.
 
 Scoring guidance:
 - Use the rubric band first, then adjust within the band based on quantity/quality of feedback.
