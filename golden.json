@@ -3,10 +3,12 @@
         "type": "merged",
         "pr": 5366,
         "repo": "bl-platform",
-        "review_quality": 80,
-        "description_quality": 40,
+        "review_quality": 90,
+        "description_quality": 70,
         "reason_must": [
-            "Description lacks an issue/ticket link."
+            "Description: no issue/ticket link",
+            "Description: no dedicated testing notes",
+            "mixed CHANGES_REQUESTED and APPROVED"
         ],
         "reason_must_not": []
     },
