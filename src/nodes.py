@@ -324,12 +324,12 @@ def enrich_open_metadata(state: GraphState) -> GraphState:
 
 def enrich_quality(state: GraphState) -> GraphState:
     pr = state.pr
-    state.review_quality_score = score_review_quality(pr)
+    state.review_score = score_review_quality(pr)
     state.description_score = score_description(pr)
     if state.use_agent:
         agent_judgment = judge_quality_with_agent(pr)
         if agent_judgment:
-            state.review_quality_score = agent_judgment.review_quality_score
+            state.review_score = agent_judgment.review_score
             state.description_score = agent_judgment.description_score
             state.attention_reason.extend(
                 [
@@ -354,7 +354,7 @@ def decide_route_open(state: GraphState) -> Literal["retry_checks", "notify_now"
     if pr.checks_status is None and state.retries < 2:
         return "retry_checks"
 
-    if state.review_quality_score < 60:
+    if state.review_score < 60:
         state.attention_reason.append("rubber_stamp_review")
         return "notify_now"
 
@@ -377,7 +377,7 @@ def decide_route_merged(state: GraphState) -> Literal["retry_checks", "notify_no
     if pr.checks_status is None and state.retries < 2:
         return "retry_checks"
 
-    if state.review_quality_score < 60:
+    if state.review_score < 60:
         state.attention_reason.append("rubber_stamp_review")
         return "notify_now"
 

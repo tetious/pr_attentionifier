@@ -30,7 +30,7 @@ def build_trace_data(result: GraphState) -> dict:
     return {
         "pr_id": result.pr.pr_id,
         "reasons": result.attention_reason,
-        "review_quality": result.review_quality_score,
+        "review_quality": result.review_score,
         "description_quality": result.description_score,
         "last_error": result.last_error,
     }

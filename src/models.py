@@ -28,7 +28,7 @@ class GraphState(BaseModel):
     pr: PRSnapshot
     ownership_match: bool = False
     significance_score: int = 0
-    review_quality_score: int = 100
+    review_score: int = 100
     description_score: int = 100
     hours_since_update: Optional[float] = None
     use_agent: bool = True
@@ -57,7 +57,7 @@ class MergedRunState(BaseModel):
 
 
 class QualityJudgment(BaseModel):
-    review_quality_score: int = Field(ge=0, le=100)
+    review_score: int = Field(ge=0, le=100)
     description_score: int = Field(ge=0, le=100)
     review_signals: List[str] = Field(default_factory=list)
     description_signals: List[str] = Field(default_factory=list)
