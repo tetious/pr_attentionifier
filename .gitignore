@@ -28,3 +28,4 @@ htmlcov/
 .DS_Store
 
 _cache
+eval_results.json

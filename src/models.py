@@ -30,7 +30,8 @@ class GraphState(BaseModel):
     significance_score: int = 0
     review_quality_score: int = 100
     description_score: int = 100
-    stale_days: int = 0
+    hours_since_update: Optional[float] = None
+    use_agent: bool = True
     attention_reason: List[str] = Field(default_factory=list)
     notify_channel: Optional[str] = None
     retries: int = 0
@@ -40,6 +41,7 @@ class GraphState(BaseModel):
 class OpenRunState(BaseModel):
     repo_slugs: List[str] = Field(default_factory=list)
     notify_channel: Optional[str] = None
+    use_agent: bool = True
     results: List[GraphState] = Field(default_factory=list)
     last_error: Optional[str] = None
 
@@ -47,6 +49,7 @@ class OpenRunState(BaseModel):
 class MergedRunState(BaseModel):
     repo_slugs: List[str] = Field(default_factory=list)
     notify_channel: Optional[str] = None
+    use_agent: bool = True
     since_days: int = 14
     reported_pr_ids: List[int] = Field(default_factory=list)
     results: List[GraphState] = Field(default_factory=list)

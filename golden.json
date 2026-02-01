@@ -30,7 +30,7 @@
         "reason_must": [
             "description is empty",
             "no reviews",
-            "stale"
+            "stale_pr"
         ],
         "reason_must_not": []
     }

@@ -78,6 +78,34 @@ def _build_pr_snapshot(
     )
 
 
+def _hours_since_update(updated_at: str) -> Optional[float]:
+    if not updated_at:
+        return None
+    try:
+        updated_dt = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    now = datetime.now(timezone.utc)
+    if updated_dt >= now:
+        return 0.0
+
+    total_seconds = 0.0
+    cursor = updated_dt
+    while cursor < now:
+        next_midnight = (cursor + timedelta(days=1)).replace(
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        segment_end = min(next_midnight, now)
+        if cursor.weekday() < 5:
+            total_seconds += (segment_end - cursor).total_seconds()
+        cursor = segment_end
+
+    return total_seconds / 3600
+
+
 def github_get_pr(repo_slug: Optional[str] = None, pr_number: Optional[int] = None) -> PRSnapshot:
     if not repo_slug or not pr_number:
         raise RuntimeError("repo_slug and pr_number are required")
@@ -221,49 +249,46 @@ def github_get_blame_ownership(pr: PRSnapshot) -> bool:
 # Graph nodes
 # -----------------------------
 
-def _with_error_guard(state: GraphState, action: str, fn) -> GraphState:
-    try:
-        fn()
-        return state
-    except Exception as exc:  # noqa: BLE001
-        state.last_error = f"{action}: {exc}"
-        return state
+def _safe_node(fn):
+    def _wrapped(state: GraphState) -> GraphState:
+        try:
+            return fn(state)
+        except Exception as exc:  # noqa: BLE001
+            state.last_error = f"{fn.__name__}: {exc}"
+            return state
+
+    return _wrapped
 
 
 def enrich_checks(state: GraphState) -> GraphState:
     pr = state.pr
-    return _with_error_guard(
-        state,
-        "enrich_checks",
-        lambda: setattr(pr, "checks_status", pr.checks_status or github_fetch_checks(pr)),
-    )
+    def _apply_checks() -> None:
+        pr.checks_status = pr.checks_status or github_fetch_checks(pr)
+    _apply_checks()
+    return state
 
 
 def enrich_open_metadata(state: GraphState) -> GraphState:
     pr = state.pr
-    return _with_error_guard(
-        state,
-        "enrich_open_metadata",
-        lambda: (
-            setattr(state, "ownership_match", github_get_blame_ownership(pr)),
-            setattr(state, "significance_score", score_significance(pr)),
-        ),
-    )
+    state.ownership_match = github_get_blame_ownership(pr)
+    state.significance_score = score_significance(pr)
+    state.hours_since_update = _hours_since_update(pr.updated_at)
+    if state.hours_since_update is not None and state.hours_since_update > 24:
+        state.attention_reason.append("stale_pr: {:.1f} days since last update.".format(state.hours_since_update / 24.0))
+    return state
 
 
 def enrich_quality(state: GraphState) -> GraphState:
     pr = state.pr
-    def _apply_quality() -> None:
+    state.review_quality_score = score_review_quality(pr)
+    state.description_score = score_description(pr)
+    if state.use_agent:
         agent_judgment = judge_quality_with_agent(pr)
         if agent_judgment:
             state.review_quality_score = agent_judgment.review_quality_score
             state.description_score = agent_judgment.description_score
             state.attention_reason.extend(agent_judgment.reasons)
-        else:
-            state.review_quality_score = score_review_quality(pr)
-            state.description_score = score_description(pr)
-
-    return _with_error_guard(state, "enrich_quality", _apply_quality)
+    return state
 
 
 def decide_route_open(state: GraphState) -> Literal["retry_checks", "notify_now", "add_to_digest"]:
@@ -284,10 +309,6 @@ def decide_route_open(state: GraphState) -> Literal["retry_checks", "notify_now"
         v == "fail" for v in pr.checks_status.values()
     ):
         state.attention_reason.append("critical_checks_failing")
-        return "notify_now"
-
-    if state.stale_days >= 7:
-        state.attention_reason.append("stale_pr")
         return "notify_now"
 
     return "add_to_digest"
@@ -352,16 +373,16 @@ def verify(state: GraphState) -> GraphState:
 
 def build_graph() -> StateGraph:
     graph = StateGraph(GraphState)
-    graph.add_node("route_by_state", route_by_state)
-    graph.add_node("enrich_checks_open", enrich_checks)
-    graph.add_node("enrich_checks_merged", enrich_checks)
-    graph.add_node("enrich_open_metadata", enrich_open_metadata)
-    graph.add_node("enrich_quality_open", enrich_quality)
-    graph.add_node("enrich_quality_merged", enrich_quality)
-    graph.add_node("retry_checks", retry_checks)
-    graph.add_node("notify_now", notify_now)
-    graph.add_node("add_to_digest", add_to_digest)
-    graph.add_node("verify", verify)
+    graph.add_node("route_by_state", _safe_node(route_by_state))
+    graph.add_node("enrich_checks_open", _safe_node(enrich_checks))
+    graph.add_node("enrich_checks_merged", _safe_node(enrich_checks))
+    graph.add_node("enrich_open_metadata", _safe_node(enrich_open_metadata))
+    graph.add_node("enrich_quality_open", _safe_node(enrich_quality))
+    graph.add_node("enrich_quality_merged", _safe_node(enrich_quality))
+    graph.add_node("retry_checks", _safe_node(retry_checks))
+    graph.add_node("notify_now", _safe_node(notify_now))
+    graph.add_node("add_to_digest", _safe_node(add_to_digest))
+    graph.add_node("verify", _safe_node(verify))
 
     graph.set_entry_point("route_by_state")
     graph.add_conditional_edges(
@@ -385,9 +406,17 @@ def build_graph() -> StateGraph:
     return graph
 
 
-def _run_pr_graph(pr: PRSnapshot, notify_channel: Optional[str]) -> GraphState:
+def _run_pr_graph(
+    pr: PRSnapshot,
+    notify_channel: Optional[str],
+    use_agent: bool,
+) -> GraphState:
     graph = build_graph().compile()
-    state = GraphState(pr=pr, notify_channel=notify_channel)
+    state = GraphState(
+        pr=pr,
+        notify_channel=notify_channel,
+        use_agent=use_agent,
+    )
     result = graph.invoke(state)
     if isinstance(result, GraphState):
         return result
@@ -413,7 +442,12 @@ def orchestrate_open(state: OpenRunState) -> OpenRunState:
             max_workers = min(8, len(prs))
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [
-                    executor.submit(_run_pr_graph, pr, state.notify_channel)
+                    executor.submit(
+                        _run_pr_graph,
+                        pr,
+                        state.notify_channel,
+                        state.use_agent,
+                    )
                     for pr in prs
                 ]
                 for future in as_completed(futures):
@@ -452,7 +486,12 @@ def orchestrate_merged(state: MergedRunState) -> MergedRunState:
             max_workers = min(8, len(prs))
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [
-                    executor.submit(_run_pr_graph, pr, state.notify_channel)
+                    executor.submit(
+                        _run_pr_graph,
+                        pr,
+                        state.notify_channel,
+                        state.use_agent,
+                    )
                     for pr in prs
                 ]
                 for future in as_completed(futures):
