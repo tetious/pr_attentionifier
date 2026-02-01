@@ -166,6 +166,20 @@ def _load_golden(path: Path) -> List[Dict[str, Any]]:
     return payload
 
 
+def _parse_pr_filter(pr_arg: Optional[str]) -> Optional[set[int]]:
+    if not pr_arg:
+        return None
+    values: set[int] = set()
+    for part in pr_arg.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if not part.isdigit():
+            raise SystemExit("--pr must be a comma-separated list of integers")
+        values.add(int(part))
+    return values if values else None
+
+
 def _evaluate_case(
     case: Dict[str, Any],
     owner: Optional[str],
@@ -293,9 +307,14 @@ def main() -> None:
         default=5,
         help="Allowed absolute score delta for exact expected values",
     )
+    parser.add_argument(
+        "--pr",
+        help="Comma-separated PR numbers to run (e.g., 123,456)",
+    )
     args = parser.parse_args()
 
     output_path = Path(args.out) if args.out else _default_output_path()
+    pr_filter = _parse_pr_filter(args.pr)
 
     if args.recompute:
         if not args.input_path:
@@ -304,7 +323,10 @@ def main() -> None:
         payload = json.loads(input_path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict) or "results" not in payload:
             raise SystemExit("Recompute expects eval_results.json with a top-level 'results' field")
-        results = [_recompute_case(result, args.tolerance) for result in payload.get("results", [])]
+        results = payload.get("results", [])
+        if pr_filter is not None:
+            results = [result for result in results if int(result.get("pr", -1)) in pr_filter]
+        results = [_recompute_case(result, args.tolerance) for result in results]
         summary = _recompute_summary(results)
         output = {
             "summary": summary,
@@ -316,6 +338,8 @@ def main() -> None:
 
     golden_path = Path(args.golden)
     cases = _load_golden(golden_path)
+    if pr_filter is not None:
+        cases = [case for case in cases if int(case.get("pr", -1)) in pr_filter]
 
     results: List[Dict[str, Any]] = []
     for case in cases:
