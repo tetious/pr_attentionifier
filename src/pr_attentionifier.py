@@ -12,7 +12,7 @@ from nodes import (
 )
 
 
-def run_once(pr: PRSnapshot, notify_channel: str | None = None, graph_name: str = "open") -> GraphState:
+def run_once(pr: PRSnapshot, notify_channel: str | None = None) -> GraphState:
     configure_langsmith_tracing()
     graph = build_graph().compile()
     settings = get_settings()
@@ -24,6 +24,26 @@ def run_once(pr: PRSnapshot, notify_channel: str | None = None, graph_name: str 
     if isinstance(result, GraphState):
         return result
     return GraphState.model_validate(result)
+
+
+def build_trace_data(result: GraphState) -> dict:
+    return {
+        "pr_id": result.pr.pr_id,
+        "reasons": result.attention_reason,
+        "review_quality": result.review_quality_score,
+        "description_quality": result.description_score,
+        "last_error": result.last_error,
+    }
+
+
+def run_once_with_trace(
+    repo_slug: str,
+    pr_number: int,
+    notify_channel: str | None = None,
+) -> dict:
+    pr = github_get_pr(repo_slug=repo_slug, pr_number=pr_number)
+    result = run_once(pr, notify_channel=notify_channel)
+    return build_trace_data(result)
 
 
 def main() -> None:
@@ -44,23 +64,15 @@ def main() -> None:
         print(graph.get_graph().draw_mermaid())
         return
 
-    if args.repo or args.pr:
-        if not args.repo or args.pr is None:
-            raise SystemExit("Both --repo and --pr are required to evaluate a single PR")
+    if args.pr is not None:
+        if not args.repo:
+            raise SystemExit("--repo is required when evaluating a single PR")
         pr = github_get_pr(repo_slug=args.repo, pr_number=args.pr)
-        result = run_once(pr, graph_name=args.graph)
-        print(
-            {
-                "pr_id": result.pr.pr_id,
-                "reasons": result.attention_reason,
-                "review_quality": result.review_quality_score,
-                "description_quality": result.description_score,
-                "last_error": result.last_error,
-            }
-        )
+        result = run_once(pr)
+        print(build_trace_data(result))
         return
 
-    repo_slugs = get_settings().github_repo_slugs
+    repo_slugs = [args.repo] if args.repo else get_settings().github_repo_slugs
     if args.graph == "merged":
         graph = build_graph_merged_orchestrator().compile()
         state = MergedRunState(repo_slugs=repo_slugs)

@@ -1,0 +1,37 @@
+[
+    {
+        "type": "merged",
+        "pr": 5366,
+        "repo": "bl-platform",
+        "review_quality": 80,
+        "description_quality": 40,
+        "reason_must": [
+            "Description lacks an issue/ticket link."
+        ],
+        "reason_must_not": []
+    },
+    {
+        "type": "merged",
+        "pr": 5381,
+        "repo": "bl-platform",
+        "review_quality": 80,
+        "description_quality": 80,
+        "reason_must": [
+            "Description lacks an issue/ticket link."
+        ],
+        "reason_must_not": []
+    },
+    {
+        "type": "open",
+        "pr": 5350,
+        "repo": "bl-platform",
+        "review_quality": 0,
+        "description_quality": 0,
+        "reason_must": [
+            "description is empty",
+            "no reviews",
+            "stale"
+        ],
+        "reason_must_not": []
+    }
+]
