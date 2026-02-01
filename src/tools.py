@@ -72,11 +72,15 @@ def get_pr_details(repo_slug: str, pr_number: int) -> Dict[str, object]:
     reviews_payload = gh_api_paginated(
         f"repos/{repo_slug}/pulls/{pr_number}/reviews",
     )
+    review_comments_payload = gh_api_paginated(
+        f"repos/{repo_slug}/pulls/{pr_number}/comments",
+    )
 
     combined = {
         "detail": pr_detail,
         "files": files_payload,
         "reviews": reviews_payload,
+        "review_comments": review_comments_payload,
     }
     write_cached_response(cache_key, combined)
     return combined

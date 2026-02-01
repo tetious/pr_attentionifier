@@ -25,6 +25,7 @@ def _build_pr_snapshot(
     pr_detail: dict,
     files_payload: List[dict],
     reviews_payload: List[dict],
+    review_comments_payload: List[dict],
 ) -> PRSnapshot:
     files_touched = [f.get("filename") for f in files_payload if f.get("filename")]
 
@@ -42,6 +43,13 @@ def _build_pr_snapshot(
         for review in latest_reviews.values()
         if review.get("body")
     ]
+    comments.extend(
+        [
+            comment.get("body", "")
+            for comment in review_comments_payload
+            if comment.get("body")
+        ]
+    )
 
     reviewers = sorted({
         *[r.get("login") for r in pr_detail.get("requested_reviewers", []) if r.get("login")],
@@ -115,6 +123,7 @@ def github_get_pr(repo_slug: Optional[str] = None, pr_number: Optional[int] = No
         payload.get("detail", {}),
         payload.get("files", []),
         payload.get("reviews", []),
+        payload.get("review_comments", []),
     )
 
 
@@ -140,6 +149,7 @@ def github_list_open_prs(repo_slug: Optional[str] = None) -> List[PRSnapshot]:
                 payload.get("detail", {}),
                 payload.get("files", []),
                 payload.get("reviews", []),
+                payload.get("review_comments", []),
             )
         )
 
@@ -183,6 +193,7 @@ def github_list_merged_prs(
                 payload.get("detail", {}),
                 payload.get("files", []),
                 payload.get("reviews", []),
+                payload.get("review_comments", []),
             )
         )
 
