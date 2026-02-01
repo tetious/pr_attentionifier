@@ -14,14 +14,123 @@
     },
     {
         "type": "merged",
+        "pr": 5360,
+        "repo": "bl-platform",
+        "review_quality": -100,
+        "description_quality": 0,
+        "reason_must": [
+            "Description: no issue/ticket link",
+            "Description: no dedicated testing notes",
+            "Merged with zero approvals; SOC2 violation.",
+            "Description looks like template."
+        ],
+        "reason_must_not": [
+            "Substantive feedback provided in comments",
+            "Multiple human reviewers participated."
+        ]
+    },
+    {
+        "type": "merged",
         "pr": 5381,
         "repo": "bl-platform",
         "review_quality": 80,
         "description_quality": 80,
         "reason_must": [
-            "Description lacks an issue/ticket link."
+            "Description lacks an issue link.",
+            "testing notes included"
+        ],
+        "reason_must_not": [
+            "multiple human reviewers participated",
+            "large diff across files"
+        ]
+    },
+    {
+        "type": "merged",
+        "pr": 5212,
+        "repo": "bl-platform",
+        "review_quality": 80,
+        "description_quality": 0,
+        "reason_must": [
+            "Description looks like template.",
+            "Multiple human reviewers participated.",
+            "Substantive feedback provided.",
+            "Follow-up comments after changes requested."
+        ],
+        "reason_must_not": [
+            "Merged with zero approvals; SOC2 violation."
+        ]
+    },
+    {
+        "type": "merged",
+        "pr": 5425,
+        "repo": "bl-platform",
+        "review_quality": 70,
+        "description_quality": 70,
+        "reason_must": [
+            "code review included actionable suggestions.",
+            "clear summary and intent described.",
+            "includes a detailed checklist."
+        ],
+        "reason_must_not": [
+            "multiple human reviewers participated."
+        ]
+    },
+    {
+        "type": "merged",
+        "pr": 5416,
+        "repo": "bl-platform",
+        "review_quality": 50,
+        "description_quality": 70,
+        "reason_must": [
+            "negative: suggestions were provided but not followed",
+            "clear summary and intent."
+        ],
+        "reason_must_not": [
+            "multiple human reviewers participated."
+        ]
+    },
+    {
+        "type": "merged",
+        "pr": 5389,
+        "repo": "bl-platform",
+        "review_quality": 80,
+        "description_quality": 90,
+        "reason_must": [
+            "clear summary of changes and intent",
+            "small diff; easy to review"
+        ],
+        "reason_must_not": [
+            "multiple human reviewers participated."
+        ]
+    },
+    {
+        "type": "merged",
+        "pr": 5342,
+        "repo": "bl-platform",
+        "review_quality": 60,
+        "description_quality": 80,
+        "reason_must": [
+            "clear intent and summary",
+            "shows example usage",
+            "PR approved before CI checks passed",
+            "CI build failed for this PR"
         ],
         "reason_must_not": []
+    },
+    {
+        "type": "open",
+        "pr": 5415,
+        "repo": "bl-platform",
+        "review_quality": 0,
+        "description_quality": 75,
+        "reason_must": [
+            "Clear summary of changes and intent",
+            "stale_pr",
+            "No approvals yet"
+        ],
+        "reason_must_not": [
+            "description empty"
+        ]
     },
     {
         "type": "open",
@@ -30,9 +139,9 @@
         "review_quality": 0,
         "description_quality": 0,
         "reason_must": [
-            "description is empty",
-            "no reviews",
-            "stale_pr"
+            "description empty",
+            "stale_pr",
+            "No approvals yet"
         ],
         "reason_must_not": []
     }
